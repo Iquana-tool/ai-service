@@ -1,17 +1,17 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
     "python_full_version >= '3.14' and sys_platform == 'linux'",
-    "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'linux'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'linux'",
     "python_full_version >= '3.14' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32'",
     "python_full_version >= '3.14' and sys_platform == 'darwin'",
+    "python_full_version == '3.13.*' and sys_platform == 'win32'",
+    "python_full_version == '3.13.*' and sys_platform == 'linux'",
     "python_full_version == '3.13.*' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'darwin'",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'linux'",
     "python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32'",
     "python_full_version < '3.13' and sys_platform == 'darwin'",
 ]
@@ -1979,6 +1979,7 @@ dependencies = [
     { name = "accelerate" },
     { name = "celery" },
     { name = "celery-types" },
+    { name = "cellpose" },
     { name = "einops" },
     { name = "fastapi", extra = ["standard"] },
     { name = "flower" },
@@ -2008,12 +2009,10 @@ dependencies = [
     { name = "torchvision", version = "0.29.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "tqdm" },
     { name = "transformers" },
+    { name = "ultralytics" },
 ]
 
 [package.optional-dependencies]
-cellpose-polyp = [
-    { name = "cellpose" },
-]
 dev = [
     { name = "ipykernel" },
     { name = "pytest" },
@@ -2021,16 +2020,13 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-mock" },
 ]
-yolo-polyp = [
-    { name = "ultralytics" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "accelerate" },
     { name = "celery", specifier = ">=5.6.2" },
     { name = "celery-types", specifier = ">=0.26.0" },
-    { name = "cellpose", marker = "extra == 'cellpose-polyp'", specifier = "==4.2.1.1" },
+    { name = "cellpose", specifier = "==4.2.1.1" },
     { name = "einops", specifier = ">=0.8.2" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.122.0" },
     { name = "flower", specifier = ">=2.0.0" },
@@ -2065,7 +2061,7 @@ requires-dist = [
     { name = "torchvision", marker = "sys_platform == 'linux' or sys_platform == 'win32'", specifier = ">=0.27.1", index = "https://download.pytorch.org/whl/cu130" },
     { name = "tqdm" },
     { name = "transformers", specifier = ">=4.56.0" },
-    { name = "ultralytics", marker = "extra == 'yolo-polyp'", specifier = "==8.4.165" },
+    { name = "ultralytics", specifier = "==8.4.165" },
 ]
 provides-extras = ["yolo-polyp", "cellpose-polyp", "dev"]
 

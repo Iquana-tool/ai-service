@@ -23,6 +23,7 @@ from typing import Any, Mapping, Sequence
 import cv2
 import numpy as np
 import torch
+from huggingface_hub import hf_hub_download
 from pycocotools import mask as mask_utils
 from scipy.special import expit
 
@@ -34,6 +35,7 @@ from iquana_toolbox.schemas.training import HyperParameter
 
 from models.base import CapabilityModel, INSTANCE_SEGMENTATION, InstanceSegmentation
 from models.registry import register_model
+from paths import hf_token
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,9 @@ MODEL_NAME = "Cellpose-SAM · Polyp"
 CHECKPOINT_ENV = "IQUANA_CELLPOSE_POLYP_CHECKPOINT"
 CHECKPOINT_SHA256_ENV = "IQUANA_CELLPOSE_POLYP_CHECKPOINT_SHA256"
 EXPECTED_CHECKPOINT_SHA256 = "8d17682741428d0c71b93dc6112de9ff9d6595fc586fe797bf4566423b788eba"
+HF_REPO_ID = "iquana/iquana-cellpose-sam-polyp"
+HF_REVISION = "b66e63c09e893ac773a7aa43b7b95caf73bd53d8"
+HF_FILENAME = "cpsam_best"
 DEVICE_ENV = "IQUANA_CELLPOSE_POLYP_DEVICE"
 CELLPOSE_VERSION = "4.2.1.1"
 
@@ -327,32 +332,36 @@ def _device_name_from_environment() -> str:
 
 
 def configured_checkpoint(env: str) -> Path | None:
-    """The checkpoint path set in ``env``, or None. There is no default location."""
+    """The checkpoint path set in ``env``, or None to download from Hugging Face Hub."""
     value = os.environ.get(env, "").strip()
     return Path(value).expanduser() if value else None
 
 
 def runtime_status(env: str, package: str) -> str:
-    """``ready`` when the optional extra is installed and the checkpoint is configured.
+    """``ready`` when the runtime package is installed and any explicit override exists.
 
     Evaluated when the model class is defined, i.e. at service start, and synced to the
-    registered model's ``status`` tag, so an unconfigured model is not offered at all
-    instead of failing on its first request. The SHA-256 is still checked on load.
+    registered model's ``status`` tag. When ``env`` is unset, weights are downloaded
+    lazily from Hugging Face Hub on first load. If ``env`` is explicitly set to a
+    missing path, the model is marked ``not_ready``. The SHA-256 is still checked on load.
     """
+    if importlib.util.find_spec(package) is None:
+        return "not_ready"
     path = configured_checkpoint(env)
-    if importlib.util.find_spec(package) is None or path is None or not path.is_file():
+    if path is not None and not path.is_file():
         return "not_ready"
     return "ready"
 
 
+def _hf_cache_identity() -> str:
+    return f"hf://{HF_REPO_ID}@{HF_REVISION}/{HF_FILENAME}"
+
+
 def _configured_model_cache_identity() -> tuple[str, str, str]:
     checkpoint = configured_checkpoint(CHECKPOINT_ENV)
-    if checkpoint is None:
-        raise FileNotFoundError(
-            f"Set {CHECKPOINT_ENV} to the verified cpsam_best artifact; there is no default path."
-        )
+    source = str(checkpoint.resolve()) if checkpoint is not None else _hf_cache_identity()
     return (
-        str(checkpoint.resolve()),
+        source,
         configured_checkpoint_sha256(),
         _device_name_from_environment(),
     )
@@ -584,12 +593,28 @@ class CellposePolyp(InstanceSegmentation, CapabilityModel):
                         "restart the worker to apply it."
                     )
                 return
-            checkpoint = Path(cache_identity[0])
-            if not checkpoint.is_file():
-                raise FileNotFoundError(
-                    f"Cellpose-SAM polyp checkpoint is missing at {checkpoint}; set {CHECKPOINT_ENV} "
-                    "to the verified cpsam_best artifact. Stock Cellpose weights are never substituted."
-                )
+            configured = configured_checkpoint(CHECKPOINT_ENV)
+            if configured is not None:
+                checkpoint = configured.resolve()
+                if not checkpoint.is_file():
+                    raise FileNotFoundError(
+                        f"Cellpose-SAM polyp checkpoint is missing at {checkpoint}; set {CHECKPOINT_ENV} "
+                        "to the verified cpsam_best artifact. Stock Cellpose weights are never substituted."
+                    )
+            else:
+                checkpoint = Path(
+                    hf_hub_download(
+                        repo_id=HF_REPO_ID,
+                        filename=HF_FILENAME,
+                        revision=HF_REVISION,
+                        token=hf_token(),
+                    )
+                ).absolute()
+                if not checkpoint.is_file():
+                    raise FileNotFoundError(
+                        f"Cellpose-SAM polyp checkpoint downloaded from Hugging Face is missing at {checkpoint}. "
+                        "Stock Cellpose weights are never substituted."
+                    )
             checkpoint_sha256 = _sha256(checkpoint)
             expected_sha256 = cache_identity[1]
             if checkpoint_sha256 != expected_sha256:
@@ -735,7 +760,7 @@ class CellposePolyp(InstanceSegmentation, CapabilityModel):
             "prediction_metadata": {
                 "model_key": MODEL_KEY,
                 "model_name": MODEL_NAME,
-                "checkpoint": getattr(configured_checkpoint(CHECKPOINT_ENV), "name", None),
+                "checkpoint": getattr(configured_checkpoint(CHECKPOINT_ENV), "name", HF_FILENAME),
                 "checkpoint_sha256": self._checkpoint_sha256,
                 "device": str(self._cellpose_model.device),
                 "precision": str(self._cellpose_model.net.dtype),

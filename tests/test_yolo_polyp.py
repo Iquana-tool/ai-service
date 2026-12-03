@@ -1,4 +1,6 @@
-from types import SimpleNamespace
+import hashlib
+import sys
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,7 +12,7 @@ from models import yolo_polyp as yolo
 
 @pytest.fixture(autouse=True)
 def _configured_checkpoint(tmp_path, monkeypatch):
-    # There is no default checkpoint path; the fakes below never read the file.
+    # Pin a local path by default so tests using fake_model never trigger HF downloads.
     monkeypatch.setenv(yolo.CHECKPOINT_ENV, str(tmp_path / "yolo_C_seed1.pt"))
 
 
@@ -140,8 +142,118 @@ def test_post_merge_suppression_removes_nested_and_overlapping_duplicates_withou
 
 
 
-def test_unconfigured_checkpoint_has_no_default_path(monkeypatch):
+def test_unconfigured_checkpoint_uses_pinned_hf_identity(monkeypatch):
     monkeypatch.delenv(yolo.CHECKPOINT_ENV, raising=False)
-    with pytest.raises(FileNotFoundError, match=yolo.CHECKPOINT_ENV):
-        yolo._configuration()
+    monkeypatch.setattr(
+        yolo,
+        "hf_hub_download",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("unexpected download in _configuration")),
+    )
+    source, _ = yolo._configuration()
+    assert source == f"hf://{yolo.HF_REPO_ID}@{yolo.HF_REVISION}/{yolo.HF_FILENAME}"
     assert yolo.YoloPolyp.model_info.tags["roi_input"] == "parent_regions"
+
+
+def test_lazy_hf_download_preserves_pt_symlink_verifies_sha256_and_loads_yolo(tmp_path, monkeypatch):
+    monkeypatch.delenv(yolo.CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(yolo.DEVICE_ENV, "cpu")
+    monkeypatch.setenv("HF_ACCESS_TOKEN", "hf_test_token")
+
+    blob = tmp_path / "blob-without-extension"
+    payload = b"fake-yolo-weights"
+    blob.write_bytes(payload)
+    snapshot = tmp_path / yolo.HF_FILENAME
+    snapshot.symlink_to(blob)
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(yolo, "EXPECTED_CHECKPOINT_SHA256", expected_sha)
+
+    download_calls = []
+
+    def fake_download(**kwargs):
+        download_calls.append(kwargs)
+        return str(snapshot)
+
+    monkeypatch.setattr(yolo, "hf_hub_download", fake_download)
+    monkeypatch.setattr(yolo.importlib.metadata, "version", lambda pkg: yolo.ULTRALYTICS_VERSION)
+
+    yolo_calls = []
+    moved_devices = []
+
+    class FakeYOLO:
+        def __init__(self, path, task=None):
+            yolo_calls.append((path, task))
+            self.task = task
+            self.names = {0: "polyp"}
+
+        def to(self, device):
+            moved_devices.append(device)
+
+    fake_ultralytics = ModuleType("ultralytics")
+    fake_ultralytics.YOLO = FakeYOLO
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultralytics)
+
+    model = yolo.YoloPolyp()
+    model._load_weights()
+
+    assert download_calls == [
+        {
+            "repo_id": yolo.HF_REPO_ID,
+            "filename": yolo.HF_FILENAME,
+            "revision": yolo.HF_REVISION,
+            "token": "hf_test_token",
+        }
+    ]
+    assert yolo_calls == [(str(snapshot), "segment")]
+    assert moved_devices == [torch.device("cpu")]
+    assert model._configuration_identity == (
+        f"hf://{yolo.HF_REPO_ID}@{yolo.HF_REVISION}/{yolo.HF_FILENAME}",
+        "cpu",
+    )
+
+    # Subsequent calls when already loaded should not re-download.
+    model._load_weights()
+    assert len(download_calls) == 1
+
+
+def test_lazy_hf_download_rejects_sha256_mismatch(tmp_path, monkeypatch):
+    monkeypatch.delenv(yolo.CHECKPOINT_ENV, raising=False)
+    snapshot = tmp_path / yolo.HF_FILENAME
+    snapshot.write_bytes(b"corrupted-yolo-weights")
+    monkeypatch.setattr(yolo, "hf_hub_download", lambda **kwargs: str(snapshot))
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        yolo.YoloPolyp()._load_weights()
+
+
+def test_explicit_checkpoint_env_bypasses_hf_download(tmp_path, monkeypatch):
+    payload = b"local-yolo-weights"
+    local_ckpt = tmp_path / "local_yolo.pt"
+    local_ckpt.write_bytes(payload)
+    monkeypatch.setenv(yolo.CHECKPOINT_ENV, str(local_ckpt))
+    monkeypatch.setenv(yolo.DEVICE_ENV, "cpu")
+    monkeypatch.setattr(yolo, "EXPECTED_CHECKPOINT_SHA256", hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(
+        yolo,
+        "hf_hub_download",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not download when env var is set")),
+    )
+    monkeypatch.setattr(yolo.importlib.metadata, "version", lambda pkg: yolo.ULTRALYTICS_VERSION)
+
+    yolo_calls = []
+
+    class FakeYOLO:
+        def __init__(self, path, task=None):
+            yolo_calls.append((path, task))
+            self.task = task
+            self.names = {0: "polyp"}
+
+        def to(self, device):
+            pass
+
+    fake_ultralytics = ModuleType("ultralytics")
+    fake_ultralytics.YOLO = FakeYOLO
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultralytics)
+
+    model = yolo.YoloPolyp()
+    model._load_weights()
+    assert yolo_calls == [(str(local_ckpt), "segment")]
+    assert model._configuration_identity == (str(local_ckpt), "cpu")

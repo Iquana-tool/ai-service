@@ -20,11 +20,12 @@ def test_provisional_provider_declares_maturity_and_roi_input():
     assert info.tags["roi_input"] == "parent_regions"
 
 
-def test_runtime_status_needs_extra_and_configured_checkpoint(tmp_path, monkeypatch):
+def test_runtime_status_ready_with_lazy_hf_or_valid_override(tmp_path, monkeypatch):
     checkpoint = tmp_path / "cpsam_best"
     monkeypatch.delenv(cpsam.CHECKPOINT_ENV, raising=False)
     assert cpsam.configured_checkpoint(cpsam.CHECKPOINT_ENV) is None
-    assert cpsam.runtime_status(cpsam.CHECKPOINT_ENV, "numpy") == "not_ready"
+    assert cpsam.runtime_status(cpsam.CHECKPOINT_ENV, "numpy") == "ready"
+    assert cpsam.runtime_status(cpsam.CHECKPOINT_ENV, "no_such_package_xyz") == "not_ready"
     monkeypatch.setenv(cpsam.CHECKPOINT_ENV, str(checkpoint))
     assert cpsam.runtime_status(cpsam.CHECKPOINT_ENV, "numpy") == "not_ready"  # file missing
     checkpoint.write_bytes(b"x")
@@ -32,10 +33,119 @@ def test_runtime_status_needs_extra_and_configured_checkpoint(tmp_path, monkeypa
     assert cpsam.runtime_status(cpsam.CHECKPOINT_ENV, "no_such_package_xyz") == "not_ready"
 
 
-def test_unconfigured_checkpoint_has_no_default_path(monkeypatch):
+def test_unconfigured_checkpoint_uses_hf_cache_identity(monkeypatch):
     monkeypatch.delenv(cpsam.CHECKPOINT_ENV, raising=False)
-    with pytest.raises(FileNotFoundError, match=cpsam.CHECKPOINT_ENV):
-        cpsam._configured_model_cache_identity()
+    monkeypatch.delenv(cpsam.CHECKPOINT_SHA256_ENV, raising=False)
+    monkeypatch.setenv(cpsam.DEVICE_ENV, "cpu")
+    assert cpsam._configured_model_cache_identity() == (
+        f"hf://{cpsam.HF_REPO_ID}@{cpsam.HF_REVISION}/{cpsam.HF_FILENAME}",
+        cpsam.EXPECTED_CHECKPOINT_SHA256,
+        "cpu",
+    )
+
+
+def test_load_weights_downloads_from_hf_when_env_unset_and_verifies_sha256(monkeypatch, tmp_path):
+    downloaded = tmp_path / "cpsam_best"
+    downloaded.write_bytes(b"verified hf checkpoint weights")
+    actual_sha = hashlib.sha256(downloaded.read_bytes()).hexdigest()
+
+    monkeypatch.delenv(cpsam.CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, actual_sha)
+    monkeypatch.setenv(cpsam.DEVICE_ENV, "cpu")
+    monkeypatch.setenv("HF_ACCESS_TOKEN", "hf_test_secret_token")
+
+    hf_calls = []
+
+    def fake_hf_hub_download(**kwargs):
+        hf_calls.append(kwargs)
+        return str(downloaded)
+
+    loaded_paths = []
+    monkeypatch.setattr(cpsam, "hf_hub_download", fake_hf_hub_download)
+    monkeypatch.setattr(
+        cpsam,
+        "_cellpose_eval_model",
+        lambda path, device: (
+            loaded_paths.append(path)
+            or SimpleNamespace(device=device, net=SimpleNamespace(dtype=torch.float32)),
+            cpsam.CELLPOSE_VERSION,
+        ),
+    )
+
+    model = cpsam.CellposePolyp()
+    model._load_weights()
+
+    assert hf_calls == [
+        {
+            "repo_id": cpsam.HF_REPO_ID,
+            "filename": cpsam.HF_FILENAME,
+            "revision": cpsam.HF_REVISION,
+            "token": "hf_test_secret_token",
+        }
+    ]
+    assert loaded_paths == [downloaded.absolute()]
+    assert model._checkpoint_sha256 == actual_sha
+    assert model._model_cache_identity == (
+        f"hf://{cpsam.HF_REPO_ID}@{cpsam.HF_REVISION}/{cpsam.HF_FILENAME}",
+        actual_sha,
+        "cpu",
+    )
+
+    # Second load with unchanged config reuses cached model without re-downloading.
+    model._load_weights()
+    assert len(hf_calls) == 1
+
+    monkeypatch.setattr(
+        cpsam,
+        "eval_full_640",
+        lambda *_args: (
+            np.zeros((640, 640), dtype=np.int32),
+            np.zeros((640, 640), dtype=np.float32),
+        ),
+    )
+    response = model.segment_instances(
+        SimpleNamespace(
+            image=np.zeros((640, 640, 3), dtype=np.uint8),
+            model_registry_key=cpsam.MODEL_KEY,
+            label=SimpleNamespace(id=781),
+        )
+    )
+    assert response["prediction_metadata"]["checkpoint"] == cpsam.HF_FILENAME
+
+    # SHA-256 mismatch on HF-downloaded file must fail before loading Cellpose.
+    bad_model = cpsam.CellposePolyp()
+    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, "0" * 64)
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        bad_model._load_weights()
+    assert bad_model._cellpose_model is None
+
+
+def test_load_weights_honors_local_override_without_calling_hf(monkeypatch, tmp_path):
+    local_ckpt = tmp_path / "custom_cpsam.pt"
+    local_ckpt.write_bytes(b"local override checkpoint")
+    actual_sha = hashlib.sha256(local_ckpt.read_bytes()).hexdigest()
+
+    monkeypatch.setenv(cpsam.CHECKPOINT_ENV, str(local_ckpt))
+    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, actual_sha)
+    monkeypatch.setenv(cpsam.DEVICE_ENV, "cpu")
+
+    def fail_hf_download(**_kwargs):
+        raise AssertionError("hf_hub_download should not be called when override env var is set")
+
+    monkeypatch.setattr(cpsam, "hf_hub_download", fail_hf_download)
+    monkeypatch.setattr(
+        cpsam,
+        "_cellpose_eval_model",
+        lambda path, device: (
+            SimpleNamespace(device=device, net=SimpleNamespace(dtype=torch.float32)),
+            cpsam.CELLPOSE_VERSION,
+        ),
+    )
+
+    model = cpsam.CellposePolyp()
+    model._load_weights()
+    assert model._checkpoint_sha256 == actual_sha
+    assert model._model_cache_identity == (str(local_ckpt.resolve()), actual_sha, "cpu")
 
 
 def test_reference_tile_grid_and_half_open_centroid_ownership():
