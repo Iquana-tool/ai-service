@@ -201,6 +201,10 @@ or inference:
    `yolo_polyp_finetuned.pt`), verifies its SHA-256 digest, and caches it in the local
    Hugging Face Hub cache so subsequent runs reuse it without re-downloading.
 
+When upgrading an existing `.venv` that previously had both `opencv-python` and
+`opencv-python-headless` installed, run `uv sync --reinstall-package opencv-python`
+so uninstalling `opencv-python-headless` does not remove shared `cv2` files.
+
 #### Optional manual / offline prefetch
 
 For offline or pre-warmed deployments, you can pre-download both checkpoints before

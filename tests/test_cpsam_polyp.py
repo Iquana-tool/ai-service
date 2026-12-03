@@ -438,7 +438,8 @@ def test_checkpoint_sha_configuration_and_immutable_model_cache_identity(monkeyp
         model._load_weights()
 
 
-def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_metadata(monkeypatch):
+@pytest.mark.asyncio
+async def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_metadata(monkeypatch):
     from app.routes.instance_seg import inference, run_inference
     from iquana_toolbox.schemas.networking.http.services import InstanceSegmentationRequest
 
@@ -459,13 +460,13 @@ def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_metadata(m
         "app.routes.instance_seg.MODEL_REGISTRY.get_model_by_version",
         lambda *_args: FakeProvider(),
     )
-    assert inference(request) == legacy
-    assert run_inference(request)["result"] == legacy
+    assert await inference(request) == legacy
+    assert (await run_inference(request))["result"] == legacy
 
     metadata = {"instances": [{"source_instance_id": "mask-1", "score": 0.9}]}
     response_box["value"] = {"contours": legacy, "prediction_metadata": metadata}
-    assert inference(request) == {"contours": legacy, "prediction_metadata": metadata}
-    run_response = run_inference(request)
+    assert await inference(request) == {"contours": legacy, "prediction_metadata": metadata}
+    run_response = await run_inference(request)
     assert run_response["result"] == legacy
     assert run_response["prediction_metadata"] == metadata
 

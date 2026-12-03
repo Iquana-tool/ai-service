@@ -69,7 +69,7 @@ async def propagate(request: PropagationRequest):
         the model found the object absent; ``presence`` (0..1) says how sure it is
         the object is there, which is what flags a frame for a person to check.
     """
-    frames = _start(request)
+    frames = await run_in_threadpool(_start, request)
     # A whole stack takes seconds; keep the event loop free meanwhile.
     propagated = await run_in_threadpool(list, frames)
     result = [_entry(item, request.model_registry_key) for item in propagated]
@@ -89,7 +89,7 @@ async def propagate_stream(request: PropagationRequest):
     with ``{"error": "..."}``. Closing the connection stops the work after the
     frame in progress.
     """
-    frames = _start(request)
+    frames = await run_in_threadpool(_start, request)
 
     def lines():
         # A sync generator: Starlette runs it in a worker thread, one frame at a

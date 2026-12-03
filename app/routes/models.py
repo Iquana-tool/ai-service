@@ -19,6 +19,7 @@ from typing import Tuple
 
 import mlflow
 from fastapi import APIRouter
+from fastapi.concurrency import run_in_threadpool
 from iquana_toolbox.mlflow import MLFlowModelRegistry
 
 from models.base import get_task
@@ -61,6 +62,8 @@ def _full_model_info(registry_key: str, registry: MLFlowModelRegistry | None = N
                         metadata["name"] = registered.tags["display_name"]
                     if registered.tags.get("status"):
                         metadata["status"] = registered.tags["status"]
+                        if isinstance(metadata.get("tags"), dict):
+                            metadata["tags"] = {**metadata["tags"], "status": registered.tags["status"]}
                     if registered.description:
                         metadata["description"] = registered.description
                 except Exception:
@@ -115,9 +118,9 @@ def build_task_model_routers(
         }
 
     @session_router.get("/models/{model_registry_key}/preload", tags=["models"])
-    def preload_model(model_registry_key: str, user_id: str):
+    async def preload_model(model_registry_key: str, user_id: str):
         """Warm a model into the registry cache at the start of a session."""
-        registry.get_model_by_version(model_registry_key, "latest")
+        await run_in_threadpool(registry.get_model_by_version, model_registry_key, "latest")
         return {
             "success": True,
             "message": f"Preloaded model '{model_registry_key}'.",
