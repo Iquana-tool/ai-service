@@ -54,6 +54,11 @@ dev = [
     "ipykernel>=7.3.0",
 ]
 
+[tool.uv]
+# cellpose depends on opencv-python-headless while iquana-toolbox and ultralytics
+# depend on opencv-python; exclude the headless wheel so only one cv2 binary is installed.
+exclude-dependencies = ["opencv-python-headless"]
+
 [tool.uv.sources]
 torch = [
   { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },

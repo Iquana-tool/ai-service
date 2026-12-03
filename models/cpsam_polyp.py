@@ -360,9 +360,12 @@ def _hf_cache_identity() -> str:
 def _configured_model_cache_identity() -> tuple[str, str, str]:
     checkpoint = configured_checkpoint(CHECKPOINT_ENV)
     source = str(checkpoint.resolve()) if checkpoint is not None else _hf_cache_identity()
+    expected_sha256 = (
+        configured_checkpoint_sha256() if checkpoint is not None else EXPECTED_CHECKPOINT_SHA256
+    )
     return (
         source,
-        configured_checkpoint_sha256(),
+        expected_sha256,
         _device_name_from_environment(),
     )
 

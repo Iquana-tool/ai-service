@@ -59,6 +59,8 @@ def _full_model_info(registry_key: str, registry: MLFlowModelRegistry | None = N
                     registered = registry.client.get_registered_model(registry_key)
                     if registered.tags.get("display_name"):
                         metadata["name"] = registered.tags["display_name"]
+                    if registered.tags.get("status"):
+                        metadata["status"] = registered.tags["status"]
                     if registered.description:
                         metadata["description"] = registered.description
                 except Exception:
@@ -113,7 +115,7 @@ def build_task_model_routers(
         }
 
     @session_router.get("/models/{model_registry_key}/preload", tags=["models"])
-    async def preload_model(model_registry_key: str, user_id: str):
+    def preload_model(model_registry_key: str, user_id: str):
         """Warm a model into the registry cache at the start of a session."""
         registry.get_model_by_version(model_registry_key, "latest")
         return {

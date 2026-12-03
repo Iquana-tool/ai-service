@@ -28,7 +28,7 @@ def _prediction_parts(prediction: Any) -> tuple[Any, Any, bool]:
 
 
 @router.post("/inference")
-async def inference(request: InstanceSegmentationRequest) -> Any:
+def inference(request: InstanceSegmentationRequest) -> Any:
     """Load a model from the MLflow registry and run instance segmentation."""
     validate_model(request)
     model = MODEL_REGISTRY.get_model_by_version(request.model_registry_key, "latest")
@@ -47,7 +47,7 @@ async def inference(request: InstanceSegmentationRequest) -> Any:
 
 
 @session_router.post("/run")
-async def run_inference(request: InstanceSegmentationRequest):
+def run_inference(request: InstanceSegmentationRequest):
     """Run instance segmentation for an annotation session.
 
     Returns the detected instances wrapped in the ``{success, message, result}``

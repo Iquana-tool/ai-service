@@ -50,7 +50,8 @@ def test_load_weights_downloads_from_hf_when_env_unset_and_verifies_sha256(monke
     actual_sha = hashlib.sha256(downloaded.read_bytes()).hexdigest()
 
     monkeypatch.delenv(cpsam.CHECKPOINT_ENV, raising=False)
-    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, actual_sha)
+    monkeypatch.delenv(cpsam.CHECKPOINT_SHA256_ENV, raising=False)
+    monkeypatch.setattr(cpsam, "EXPECTED_CHECKPOINT_SHA256", actual_sha)
     monkeypatch.setenv(cpsam.DEVICE_ENV, "cpu")
     monkeypatch.setenv("HF_ACCESS_TOKEN", "hf_test_secret_token")
 
@@ -114,7 +115,7 @@ def test_load_weights_downloads_from_hf_when_env_unset_and_verifies_sha256(monke
 
     # SHA-256 mismatch on HF-downloaded file must fail before loading Cellpose.
     bad_model = cpsam.CellposePolyp()
-    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, "0" * 64)
+    monkeypatch.setattr(cpsam, "EXPECTED_CHECKPOINT_SHA256", "0" * 64)
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         bad_model._load_weights()
     assert bad_model._cellpose_model is None
@@ -437,8 +438,7 @@ def test_checkpoint_sha_configuration_and_immutable_model_cache_identity(monkeyp
         model._load_weights()
 
 
-@pytest.mark.asyncio
-async def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_metadata(monkeypatch):
+def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_metadata(monkeypatch):
     from app.routes.instance_seg import inference, run_inference
     from iquana_toolbox.schemas.networking.http.services import InstanceSegmentationRequest
 
@@ -459,13 +459,13 @@ async def test_instance_seg_routes_keep_legacy_lists_and_forward_prediction_meta
         "app.routes.instance_seg.MODEL_REGISTRY.get_model_by_version",
         lambda *_args: FakeProvider(),
     )
-    assert await inference(request) == legacy
-    assert (await run_inference(request))["result"] == legacy
+    assert inference(request) == legacy
+    assert run_inference(request)["result"] == legacy
 
     metadata = {"instances": [{"source_instance_id": "mask-1", "score": 0.9}]}
     response_box["value"] = {"contours": legacy, "prediction_metadata": metadata}
-    assert await inference(request) == {"contours": legacy, "prediction_metadata": metadata}
-    run_response = await run_inference(request)
+    assert inference(request) == {"contours": legacy, "prediction_metadata": metadata}
+    run_response = run_inference(request)
     assert run_response["result"] == legacy
     assert run_response["prediction_metadata"] == metadata
 
@@ -495,4 +495,23 @@ def test_predict_recovers_passthrough_parameters_from_request_object():
     assert "parent_regions" in captured_params
     assert captured_params["parent_regions"] == [{"test": "roi"}]
     assert captured_params["threshold"] == 0.05
+
+
+def test_hub_download_uses_pinned_digest_even_when_override_sha_env_is_set(monkeypatch, tmp_path):
+    hub_checkpoint = tmp_path / "cpsam_best"
+    hub_checkpoint.write_bytes(b"cellpose-hub-weights")
+    hub_sha = hashlib.sha256(b"cellpose-hub-weights").hexdigest()
+
+    monkeypatch.delenv(cpsam.CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(cpsam.CHECKPOINT_SHA256_ENV, "deadbeef" * 8)
+    monkeypatch.setenv(cpsam.DEVICE_ENV, "cpu")
+    monkeypatch.setattr(cpsam, "EXPECTED_CHECKPOINT_SHA256", hub_sha)
+    monkeypatch.setattr(cpsam, "hf_hub_download", lambda **kwargs: str(hub_checkpoint))
+    monkeypatch.setattr(cpsam, "_cellpose_eval_model", lambda path, device: (SimpleNamespace(device=device), "4.2.1.1"))
+
+    model = cpsam.CellposePolyp()
+    model._load_weights()
+    assert model._checkpoint_sha256 == hub_sha
+    assert model._model_cache_identity[1] == hub_sha
+
 
