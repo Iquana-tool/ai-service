@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from huggingface_hub import hf_hub_download
 from pycocotools import mask as mask_utils
 from iquana_toolbox.schemas.input_contract import ConditioningSpec, InputContract
 from iquana_toolbox.schemas.model_info import InstanceSegmentationModelInfo, ModelClass
@@ -22,11 +23,15 @@ from models.cpsam_polyp import (
     _sha256, centre_owned, configured_checkpoint, decode_parent_regions, native_rle,
     pad_image_to_min_tile, parent_centroid_owned, runtime_status, select_tiles, tile_grid,
 )
+from paths import hf_token
 
 MODEL_KEY = "yolo_polyp_v3_c_seed1"
 MODEL_NAME = "YOLO11m-seg · Polyp"
 CHECKPOINT_ENV = "IQUANA_YOLO_POLYP_CHECKPOINT"
 DEVICE_ENV = "IQUANA_YOLO_POLYP_DEVICE"
+HF_REPO_ID = "iquana/iquana-yolo-polyp"
+HF_REVISION = "15ffccd52e260f5096ddfbe20516c446ccc48b32"
+HF_FILENAME = "yolo_polyp_finetuned.pt"
 EXPECTED_CHECKPOINT_SHA256 = "7e9ac2eec159b4d227d1b8c6553de224a982f420f96b738362ef04bbfad08edf"
 ULTRALYTICS_VERSION = "8.4.165"
 DEFAULT_THRESHOLD = 0.25
@@ -115,17 +120,18 @@ def suppress_duplicate_instances(
 
 def _configuration():
     checkpoint = configured_checkpoint(CHECKPOINT_ENV)
-    if checkpoint is None:
-        raise FileNotFoundError(f"Set {CHECKPOINT_ENV} to the fine-tuned YOLO polyp checkpoint; there is no default path.")
-    # HF snapshots symlink to extensionless cache blobs. Ultralytics needs the
-    # original .pt filename to select its loader, so preserve the snapshot path.
-    path = checkpoint.absolute()
+    if checkpoint is not None:
+        # HF snapshots symlink to extensionless cache blobs. Ultralytics needs the
+        # original .pt filename to select its loader, so preserve the snapshot path.
+        source = str(checkpoint.absolute())
+    else:
+        source = f"hf://{HF_REPO_ID}@{HF_REVISION}/{HF_FILENAME}"
     device = os.environ.get(DEVICE_ENV, "cuda:0").strip().lower()
     if device == "cuda":
         device = "cuda:0"
     if device != "cpu" and not (device.startswith("cuda:") and device[5:].isdigit()):
         raise ValueError(f"{DEVICE_ENV} must be cpu or cuda:N.")
-    return str(path), device
+    return source, device
 
 
 @register_model
@@ -167,7 +173,20 @@ class YoloPolyp(InstanceSegmentation, CapabilityModel):
                 if identity != self._configuration_identity:
                     raise RuntimeError("YOLO checkpoint/device changed; restart the worker.")
                 return
-            path = Path(identity[0])
+            checkpoint = configured_checkpoint(CHECKPOINT_ENV)
+            if checkpoint is not None:
+                path = checkpoint.absolute()
+            else:
+                # HF snapshots symlink to extensionless cache blobs. Ultralytics needs the
+                # original .pt filename to select its loader, so preserve the snapshot path.
+                path = Path(
+                    hf_hub_download(
+                        repo_id=HF_REPO_ID,
+                        filename=HF_FILENAME,
+                        revision=HF_REVISION,
+                        token=hf_token(),
+                    )
+                ).absolute()
             if not path.is_file():
                 raise FileNotFoundError(f"YOLO polyp checkpoint missing: {path}. Set {CHECKPOINT_ENV}.")
             if _sha256(path) != EXPECTED_CHECKPOINT_SHA256:

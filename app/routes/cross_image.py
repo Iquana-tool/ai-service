@@ -8,6 +8,7 @@ the backend accepts as contours.
 from logging import getLogger
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from iquana_toolbox.schemas.database.contours import Contour
 from iquana_toolbox.schemas.networking.http.services import CrossImageSuggestionRequest
 
@@ -22,13 +23,20 @@ session_router = APIRouter(prefix="/annotation_session", tags=["annotation_sessi
 @session_router.post("/run")
 async def suggest_cross_image(request: CrossImageSuggestionRequest):
     """Suggest instances of a concept on the target image from cross-image exemplars."""
-    model = MODEL_REGISTRY.get_model_by_version(request.model_registry_key, "latest")
+    model = await run_in_threadpool(
+        MODEL_REGISTRY.get_model_by_version, request.model_registry_key, "latest"
+    )
     params = dict(request.parameters) if getattr(request, "parameters", None) else {}
     params["task"] = "cross-image-suggestion"
     try:
-        tags = (MODEL_REGISTRY.client.get_registered_model(request.model_registry_key).tags
-                if "hierarchy_regions" in params else None)
-        prediction = predict_concept(model, request, params, tags)
+        tags = (
+            (await run_in_threadpool(
+                MODEL_REGISTRY.client.get_registered_model, request.model_registry_key
+            )).tags
+            if "hierarchy_regions" in params
+            else None
+        )
+        prediction = await run_in_threadpool(predict_concept, model, request, params, tags)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     if isinstance(prediction, dict) and "contours" in prediction:

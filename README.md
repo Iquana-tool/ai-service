@@ -188,12 +188,30 @@ Read from the environment via a project `.env` (see `paths.py`).
 Cellpose-SAM and YOLO polyp weights are hosted in the private
 [`iquana/iquana-cellpose-sam-polyp`](https://huggingface.co/iquana/iquana-cellpose-sam-polyp)
 and [`iquana/iquana-yolo-polyp`](https://huggingface.co/iquana/iquana-yolo-polyp)
-repositories. The service loads local files; do not put HF URLs in the checkpoint
-path variables. Run this setup once before starting the service:
+repositories, and their runtime dependencies (`cellpose`, `ultralytics`) are installed by
+default. Both models appear as `ready` on startup and download lazily on first selection
+or inference:
+
+1. Enter a Hugging Face access token with read access to both repositories in IQUANA
+   Admin Settings (Datasets → Admin → Settings, pushed via `PATCH /config`) or set
+   `HF_ACCESS_TOKEN` in the service environment.
+2. Map model class `polyp` to the dataset label (for example, `Coral Polyp`) and select
+   the model in Segment settings.
+3. On first selection/run, the AI service downloads the pinned artifact (`cpsam_best` or
+   `yolo_polyp_finetuned.pt`), verifies its SHA-256 digest, and caches it in the local
+   Hugging Face Hub cache so subsequent runs reuse it without re-downloading.
+
+When upgrading an existing `.venv` that previously had both `opencv-python` and
+`opencv-python-headless` installed, run `uv sync --reinstall-package opencv-python`
+so uninstalling `opencv-python-headless` does not remove shared `cv2` files.
+
+#### Optional manual / offline prefetch
+
+For offline or pre-warmed deployments, you can pre-download both checkpoints before
+starting the service and point `IQUANA_CELLPOSE_POLYP_CHECKPOINT` /
+`IQUANA_YOLO_POLYP_CHECKPOINT` at local files (do not put HF URLs in those variables):
 
 ```bash
-# Use the deployment's compatible AI-service environment, with the
-# cellpose-polyp and yolo-polyp extras installed.
 # Authenticate with read access to both repositories: HF_ACCESS_TOKEN,
 # HF_TOKEN, or an existing `hf auth login`. Keep tokens in deployment secrets.
 python -m download_polyp_weights \
@@ -215,16 +233,7 @@ and pass the generated variables into the AI-service and worker containers.
 For systemd or another process manager, configure the equivalent environment
 variables on the services; this shell file uses `export` statements and is not a
 Docker `--env-file` or systemd `EnvironmentFile`. Do not commit the generated file.
-An HF token pushed through the running service's admin API does not configure
-this separate setup process: provide deployment credentials before running it.
-
-Existing manually configured checkpoint paths still work. No download occurs
-during model discovery or inference. Until the optional dependency and local file
-are configured, the provider remains `not_ready`. Restart after setup, then map
-model class `polyp` to the dataset label (for example, `Coral Polyp`) and select
-the model in Segment settings. Website users need no individual HF credentials.
-
-The pinned artifacts are `cpsam_best` and `yolo_polyp_finetuned.pt`.
+If a local checkpoint env var is set to a missing file, that provider reports `not_ready`.
 See [Cellpose setup](docs/cellpose-polyp.md) and [YOLO setup](docs/yolo-polyp.md)
 for device selection and inference behavior.
 
