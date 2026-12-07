@@ -10,33 +10,30 @@ benchmark category ID.
 ## Runtime and weights
 
 The private checkpoint is hosted at
-[`iquana/iquana-cellpose-sam-polyp`](https://huggingface.co/iquana/iquana-cellpose-sam-polyp).
-Use the [HF deployment setup command](../README.md#polyp-model-checkpoints-from-hugging-face)
-to download a pinned revision, verify its hash and generate checkpoint environment
-variables before starting the service. Manual local checkpoint paths remain supported.
-
-Install the pinned optional inference dependency in the AI service environment:
-
-```bash
-uv sync --extra cellpose-polyp
-```
+[`iquana/iquana-cellpose-sam-polyp`](https://huggingface.co/iquana/iquana-cellpose-sam-polyp),
+and `cellpose==4.2.1.1` is installed by default with the AI service dependencies.
+On startup, the provider registers as `ready` without downloading weights.
+Configure a Hugging Face token with read access in IQUANA Admin Settings (or
+`HF_ACCESS_TOKEN` in the service environment): on first selection or inference,
+the provider lazily downloads the pinned `cpsam_best` artifact from Hugging Face,
+verifies its SHA-256 digest, and reuses the local Hub cache on subsequent runs.
 
 The lock selects `torch==2.14.0+cu130` on Linux. Deploy to a host with a CUDA
 driver compatible with CUDA 13.0; the provider reports unavailable CUDA rather
 than silently switching to CPU.
 
-Configure `IQUANA_CELLPOSE_POLYP_CHECKPOINT` to the fine-tuned `cpsam_best`
-artifact, and set `IQUANA_CELLPOSE_POLYP_CHECKPOINT_SHA256` to its expected
-64-character hexadecimal SHA-256. The SHA setting defaults to the recorded
-provisional checkpoint digest below; replacements must set both path and SHA.
-There is no default path: until the variable points at an existing file (and the
-extra is installed), the model registers as `not_ready` and is not offered. Restart
-the service after setting it. The file has default SHA-256
-`8d17682741428d0c71b93dc6112de9ff9d6595fc586fe797bf4566423b788eba`; a missing
-or mismatched file fails with a clear error. The provider builds the pinned
-Cellpose 4.2.1.1 CPSAM architecture directly and strictly loads the complete
-fine-tuned state, so it never downloads or substitutes stock Cellpose weights
-and needs no separate base checkpoint.
+For offline or pre-warmed deployments, you can still use the [HF deployment setup
+command](../README.md#polyp-model-checkpoints-from-hugging-face) or manually set
+`IQUANA_CELLPOSE_POLYP_CHECKPOINT` to a local `cpsam_best` file (and optionally
+`IQUANA_CELLPOSE_POLYP_CHECKPOINT_SHA256` to its expected 64-character
+hexadecimal SHA-256). When `IQUANA_CELLPOSE_POLYP_CHECKPOINT` is unset, the Hub
+download is always checked against the pinned digest
+`8d17682741428d0c71b93dc6112de9ff9d6595fc586fe797bf4566423b788eba`; if an
+explicit local checkpoint path is set to a missing file, the model registers as
+`not_ready`. A missing or mismatched file fails with a clear error. The provider
+builds the pinned Cellpose 4.2.1.1 CPSAM architecture directly and strictly loads
+the complete fine-tuned state, so it never downloads or substitutes stock
+Cellpose weights and needs no separate base checkpoint.
 
 CUDA is explicit by default (`IQUANA_CELLPOSE_POLYP_DEVICE=cuda:0`). Set the
 variable to `cuda:N` to select a device or to `cpu` for an intentional CPU run;

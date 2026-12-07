@@ -7,6 +7,7 @@ Ported from the former instance-discovery-service. The session router keeps its
 from logging import getLogger
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from iquana_toolbox.schemas.database.contours import Contour
 from iquana_toolbox.schemas.networking.http.services import InstanceSuggestionRequest
 
@@ -21,7 +22,9 @@ session_router = APIRouter(prefix="/annotation_session", tags=["annotation_sessi
 @session_router.post("/run")
 async def infer_instances(request: InstanceSuggestionRequest):
     """Infer instances from seed instances."""
-    model = MODEL_REGISTRY.get_model_by_version(request.model_registry_key, "latest")
+    model = await run_in_threadpool(
+        MODEL_REGISTRY.get_model_by_version, request.model_registry_key, "latest"
+    )
     # model is an MLflow PyFuncModel; predict(data) forwards to the model's
     # predict(context, model_input=data, params), returning (masklets, scores).
     # The explicit task disambiguates suggestion from same-request-type tasks
@@ -29,9 +32,14 @@ async def infer_instances(request: InstanceSuggestionRequest):
     params = dict(request.parameters) if getattr(request, "parameters", None) else {}
     params["task"] = "instance-suggestion"
     try:
-        tags = (MODEL_REGISTRY.client.get_registered_model(request.model_registry_key).tags
-                if "hierarchy_regions" in params else None)
-        prediction = predict_concept(model, request, params, tags)
+        tags = (
+            (await run_in_threadpool(
+                MODEL_REGISTRY.client.get_registered_model, request.model_registry_key
+            )).tags
+            if "hierarchy_regions" in params
+            else None
+        )
+        prediction = await run_in_threadpool(predict_concept, model, request, params, tags)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     if isinstance(prediction, dict) and "contours" in prediction:

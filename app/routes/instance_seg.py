@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from iquana_toolbox.schemas.networking.http.services import InstanceSegmentationRequest
 
 from app.state import MODEL_REGISTRY
@@ -27,9 +28,8 @@ def _prediction_parts(prediction: Any) -> tuple[Any, Any, bool]:
     return prediction, None, False
 
 
-@router.post("/inference")
-async def inference(request: InstanceSegmentationRequest) -> Any:
-    """Load a model from the MLflow registry and run instance segmentation."""
+def _run_instance_segmentation(request: InstanceSegmentationRequest) -> tuple[Any, Any, bool]:
+    """Validate, load model, and run instance segmentation in a worker thread."""
     validate_model(request)
     model = MODEL_REGISTRY.get_model_by_version(request.model_registry_key, "latest")
     params = dict(request.parameters) if getattr(request, "parameters", None) else {}
@@ -40,7 +40,15 @@ async def inference(request: InstanceSegmentationRequest) -> Any:
         prediction = predict_concept(model, request, params, tags)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    contours, prediction_metadata, has_metadata = _prediction_parts(prediction)
+    return _prediction_parts(prediction)
+
+
+@router.post("/inference")
+async def inference(request: InstanceSegmentationRequest) -> Any:
+    """Load a model from the MLflow registry and run instance segmentation."""
+    contours, prediction_metadata, has_metadata = await run_in_threadpool(
+        _run_instance_segmentation, request
+    )
     if has_metadata:
         return {"contours": contours, "prediction_metadata": prediction_metadata}
     return contours
@@ -53,17 +61,9 @@ async def run_inference(request: InstanceSegmentationRequest):
     Returns the detected instances wrapped in the ``{success, message, result}``
     envelope the annotation gateway expects from every session backend.
     """
-    validate_model(request)
-    model = MODEL_REGISTRY.get_model_by_version(request.model_registry_key, "latest")
-    params = dict(request.parameters) if getattr(request, "parameters", None) else {}
-    params["task"] = "instance-segmentation"
-    try:
-        tags = (MODEL_REGISTRY.client.get_registered_model(request.model_registry_key).tags
-                if "hierarchy_regions" in params else None)
-        prediction = predict_concept(model, request, params, tags)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    contours, prediction_metadata, has_metadata = _prediction_parts(prediction)
+    contours, prediction_metadata, has_metadata = await run_in_threadpool(
+        _run_instance_segmentation, request
+    )
     response = {
         "success": True,
         "message": f"Detected {len(contours)} instances for user {request.user_id}",
